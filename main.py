@@ -4,6 +4,8 @@ import logging
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+from aiohttp import web
 from dotenv import load_dotenv
 
 from utils import get_movies_by_genre, search_actor_movies, get_ai_recommendation
@@ -13,6 +15,9 @@ load_dotenv()
 
 # Bot token
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+WEBHOOK_URL = os.getenv("WEBHOOK_URL")
+WEBAPP_HOST = os.getenv("WEBAPP_HOST", "0.0.0.0")
+WEBAPP_PORT = int(os.getenv("WEBAPP_PORT", "8000"))
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -114,8 +119,37 @@ async def handle_text_queries(message: types.Message):
             result = await asyncio.to_thread(get_ai_recommendation, message.text)
             await wait_msg.edit_text(result)
 
-async def main():
-    await dp.start_polling(bot)
+async def on_startup(bot: Bot):
+    if WEBHOOK_URL:
+        await bot.set_webhook(f"{WEBHOOK_URL}/webhook", drop_pending_updates=True)
+        logging.info(f"Webhook set to: {WEBHOOK_URL}/webhook")
+
+def main():
+    if WEBHOOK_URL:
+        dp.startup.register(on_startup)
+        app = web.Application()
+        
+        webhook_requests_handler = SimpleRequestHandler(
+            dispatcher=dp,
+            bot=bot,
+        )
+        # Register webhook handler on application
+        webhook_requests_handler.register(app, path="/webhook")
+        
+        # Mount dispatcher startup and shutdown hooks to aiohttp app
+        setup_application(app, dp, bot=bot)
+        
+        # Start aiohttp server
+        logging.info(f"Starting web app on {WEBAPP_HOST}:{WEBAPP_PORT}")
+        web.run_app(app, host=WEBAPP_HOST, port=WEBAPP_PORT)
+    else:
+        # Fallback to polling
+        async def run_polling():
+            await bot.delete_webhook(drop_pending_updates=True)
+            logging.info("Starting polling...")
+            await dp.start_polling(bot)
+            
+        asyncio.run(run_polling())
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
